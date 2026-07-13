@@ -1,18 +1,34 @@
+# SPDX-FileCopyrightText: 2015-present William Schoenell <wschoenell@gmail.com>
+# SPDX-License-Identifier: GPL-2.0-or-later
+
+"""Meta-dome that synchronizes a real dome with a German equatorial mount."""
+
+import functools
+
 from chimera.instruments.dome import DomeBase
 
-# If dome uses .features() one implementation could be:
-# http://stackoverflow.com/questions/21060073/dynamic-inheritance-in-python
-#
 from chimera_domesync.util.dome_track import AzimuthModel
+
+__all__ = ["DomeSync"]
 
 
 class DomeSync(DomeBase):
+    """
+    Meta-dome that acts like a normal dome but translates the telescope
+    position of a German equatorial mount to the dome azimuth that keeps
+    the telescope pointing through the dome slit.
+
+    All dome operations are delegated to the real dome given in the
+    'dome' configuration parameter, which should be kept in Stand mode.
+    """
+
     __config__ = {
-        'device': "Virtual",
-        'dome': None,
-        'site': '/Site/0',
-        'telescope': '/Telescope/0',
-        'az_resolution': 1,
+        "device": "Virtual",
+        "dome": None,  # location of the real dome, i.e. '/FakeDome/fake'
+        "site": "/Site/0",
+        "telescope": "/Telescope/0",
+        "az_resolution": 1,  # if None, use the real dome az_resolution
+        # geometry of the dome/mount (all lengths in the same unit)
         "dome_radius": 147,
         "mount_dec_height": 0,
         "mount_dec_length": 49.2,
@@ -20,60 +36,77 @@ class DomeSync(DomeBase):
     }
 
     def __start__(self):
-        self.setHz(1.0 / 30.0)
-        self._DomeModel = AzimuthModel(self._getSite()['latitude'], self['dome_radius'], self['mount_dec_height'],
-                                       self['mount_dec_length'], self['mount_dec_offset'])
-        print 'latitude', self._getSite()['latitude'].R
+        super().__start__()
+        self.set_hz(1.0 / 30.0)
 
-    def _getSite(self):
-        return self.getManager().getProxy(self["site"], lazy=True)
+    @property
+    @functools.cache
+    def site(self):
+        return self.get_proxy(self["site"])
 
-    def _getDome(self):
-        dome = self.getManager().getProxy(self["dome"], lazy=True)
+    @property
+    @functools.cache
+    def dome(self):
+        dome = self.get_proxy(self["dome"])
         if self["az_resolution"] is None:
             self["az_resolution"] = dome["az_resolution"]
-        return self.getManager().getProxy(self["dome"], lazy=True)
+        return dome
 
-    def _getTelescope(self):
-        return self.getManager().getProxy(self["telescope"], lazy=True)
+    @property
+    @functools.cache
+    def model(self):
+        return AzimuthModel(
+            self.site.latitude_in_degs(),
+            self["dome_radius"],
+            self["mount_dec_height"],
+            self["mount_dec_length"],
+            self["mount_dec_offset"],
+        )
 
-    def _getDomeAz(self, az):
-        return self._DomeModel.solve_dome_azimuth(self._getTelescope().getPositionRaDec(),
-                                                  lst=self._getSite().LST_inRads())
+    def _get_telescope_az(self) -> float:
+        """
+        Return the dome azimuth needed to keep the slit in front of the
+        telescope, instead of the plain telescope azimuth.
+        """
+        if not self.telescope.ping():
+            self.log.warning(
+                f"Could not contact {self['telescope']}, switching to Stand mode."
+            )
+            self.stand()
+            return self.get_az()
 
-    def _getDomeAzSynced(self, dome_az):
-        az = dome_az  # TODO:
-        return az
+        ra, dec = self.telescope.get_position_ra_dec()
+        return self.model.solve_dome_azimuth(ra, dec, self.site.lst_in_rads())
 
-    def slewToAz(self, az):
-        return self._getDome().slewToAz(self._getDomeAz(az))
+    def slew_to_az(self, az: float) -> None:
+        return self.dome.slew_to_az(az)
 
-    def isSlewing(self):
-        return self._getDome().isSlewing()
+    def is_slewing(self) -> bool:
+        return self.dome.is_slewing()
 
-    def abortSlew(self):
-        return self.abortSlew()
+    def abort_slew(self) -> None:
+        return self.dome.abort_slew()
 
-    def getAz(self):
-        return self._getDomeAzSynced(self._getDome().getAz())
+    def get_az(self) -> float:
+        return self.dome.get_az()
 
-    def openSlit(self):
-        return self._getDome().openSlit()
+    def open_slit(self) -> None:
+        return self.dome.open_slit()
 
-    def closeSlit(self):
-        return self._getDome().closeSlit()
+    def close_slit(self) -> None:
+        return self.dome.close_slit()
 
-    def isSlitOpen(self):
-        return self._getDome().isSlitOpen()
+    def is_slit_open(self) -> bool:
+        return self.dome.is_slit_open()
 
-    def openFlap(self):
-        return self._getDome().openFlap()
+    def open_flap(self) -> None:
+        return self.dome.open_flap()
 
-    def closeFlap(self):
-        return self._getDome().closeFlap()
+    def close_flap(self) -> None:
+        return self.dome.close_flap()
 
-    def isFlapOpen(self):
-        return self._getDome().isFlapOpen()
+    def is_flap_open(self) -> bool:
+        return self.dome.is_flap_open()
 
-    def getMetadata(self, request):
-        return self._getDome().getMetadata(request)
+    def get_metadata(self, request):
+        return self.dome.get_metadata(request)
